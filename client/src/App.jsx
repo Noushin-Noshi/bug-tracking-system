@@ -114,8 +114,10 @@ export default function App() {
   const handleMarkNotificationsRead = async () => {
     const unread = notifications.filter(n => !n.is_read && n.id);
     try {
-      await Promise.all(unread.map(n => API.patch(\/notifications/\/read\)));
-    } catch {}
+      await Promise.all(unread.map(n => API.patch(`/notifications/${n.id}/read`)));
+    } catch {
+      // Fallback UI update
+    }
     setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
   };
 
@@ -1304,7 +1306,7 @@ export default function App() {
                           </div>
                           {(h.changed_at || h.created_at) && (
                             <span className={`text-[10px] shrink-0 ${subtleText}`}>
-                              {new Date((h.changed_at || h.created_at)).toLocaleDateString()}
+                              {new Date(h.changed_at || h.created_at).toLocaleDateString()}
                             </span>
                           )}
                         </div>
