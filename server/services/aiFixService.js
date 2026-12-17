@@ -20,7 +20,7 @@ Please respond in clean, structured format with:
 3. **Suggested Code Patch** (if applicable)
 4. **How to Verify**`;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
 
   const response = await fetch(url, {
     method: 'POST',
@@ -40,3 +40,4 @@ Please respond in clean, structured format with:
 }
 
 module.exports = { generateAIFix };
+
