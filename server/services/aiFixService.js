@@ -1,4 +1,27 @@
-﻿async function generateAIFix(bug) {
+﻿async function callGeminiModel(model, prompt, apiKey) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    const error = new Error(errText);
+    error.status = response.status;
+    throw error;
+  }
+
+  const data = await response.json();
+  return data?.candidates?.[0]?.content?.parts?.[0]?.text || 'No suggestion generated.';
+}
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function generateAIFix(bug) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured in environment variables.');
@@ -20,24 +43,26 @@ Please respond in clean, structured format with:
 3. **Suggested Code Patch** (if applicable)
 4. **How to Verify**`;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+  let lastError;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-    }),
-  });
-
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`Gemini API Error: ${errText}`);
+  for (const model of models) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return await callGeminiModel(model, prompt, apiKey);
+      } catch (err) {
+        lastError = err;
+        // 503 বা 429 হলে ২ সেকেন্ড অপেক্ষা করে আবার চেষ্টা করবে
+        if ((err.status === 503 || err.status === 429) && attempt < 2) {
+          await delay(2000);
+          continue;
+        }
+        break;
+      }
+    }
   }
 
-  const data = await response.json();
-  return data?.candidates?.[0]?.content?.parts?.[0]?.text || 'No suggestion generated.';
+  throw new Error(`Gemini API is currently busy (503). Please try again in a minute. Details: ${lastError?.message || ''}`);
 }
 
 module.exports = { generateAIFix };
-
