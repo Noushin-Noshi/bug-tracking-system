@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import './i18n';
 import API from './api';
@@ -112,18 +112,16 @@ export default function App() {
   };
 
   const handleMarkNotificationsRead = async () => {
+    const unread = notifications.filter(n => !n.is_read && n.id);
     try {
-      await API.patch('/notifications/read');
-      setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
-    } catch {
-      // Fallback UI update
-      setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
-    }
+      await Promise.all(unread.map(n => API.patch(\/notifications/\/read\)));
+    } catch {}
+    setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
   };
 
   const fetchBugHistory = async (bugId) => {
     try {
-      const { data } = await API.get(`/projects/${projectId}/bugs/${bugId}/history`);
+      const { data } = await API.get(`/bugs/${bugId}/timeline`);
       setBugHistory(Array.isArray(data) ? data : []);
     } catch {
       setBugHistory([]);
@@ -135,7 +133,7 @@ export default function App() {
     setAiFixLoading(true);
     setAiFixResult(null);
     try {
-      const { data } = await API.post(`/projects/${projectId}/bugs/${selectedBug.id}/ai-fix`);
+      const { data } = await API.post(`/bugs/${selectedBug.id}/ai-fix`);
       setAiFixResult(data.suggestion || data.fix || JSON.stringify(data));
     } catch (err) {
       setAiFixResult(
@@ -148,7 +146,7 @@ export default function App() {
 
   const handleShareBug = () => {
     if (!selectedBug) return;
-    const shareUrl = `${window.location.origin}/?project=${projectId}&bug=${selectedBug.id}`;
+    const shareUrl = `${window.location.origin}/?sharedBug=${selectedBug.id}`;
     navigator.clipboard.writeText(shareUrl).then(() => {
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
@@ -1300,13 +1298,13 @@ export default function App() {
                       bugHistory.map((h, idx) => (
                         <div key={h.id || idx} className="text-xs flex items-start justify-between gap-2">
                           <div>
-                            <span className="font-semibold">{h.user_name || 'Member'}</span>{' '}
+                            <span className="font-semibold">{h.actor_name || h.user_name || 'Member'}</span>{' '}
                             <span className={mutedText}>changed status to</span>{' '}
-                            <span className="font-bold text-indigo-400">{h.new_state || h.action}</span>
+                            <span className="font-bold text-indigo-400">{h.new_value || h.new_state || h.field_changed}</span>
                           </div>
-                          {h.created_at && (
+                          {(h.changed_at || h.created_at) && (
                             <span className={`text-[10px] shrink-0 ${subtleText}`}>
-                              {new Date(h.created_at).toLocaleDateString()}
+                              {new Date((h.changed_at || h.created_at)).toLocaleDateString()}
                             </span>
                           )}
                         </div>
