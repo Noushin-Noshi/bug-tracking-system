@@ -4,11 +4,14 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
 const db = require('./db');
+const { notifyUser } = require('./services/emailService');
+const { generateAIFix } = require('./services/aiFixService');
 require('dotenv').config();
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_bugtrack_key';
+const CLIENT_URL = process.env.CLIENT_URL || 'https://bug-tracking-system-client.vercel.app';
 
 app.use(cors());
 app.use(express.json());
@@ -67,7 +70,42 @@ async function initDatabase() {
       );
     `);
 
-    // Ensure missing columns exist if tables were created earlier with fewer columns
+    // Activity Timeline table (কে কখন কোন পার্ট ফিক্স করল)
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS bug_history (
+        id SERIAL PRIMARY KEY,
+        bug_id INT NOT NULL REFERENCES bugs(id) ON DELETE CASCADE,
+        user_id INT REFERENCES users(id) ON DELETE SET NULL,
+        field_changed VARCHAR(80),
+        old_value TEXT,
+        new_value TEXT,
+        changed_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+
+    // Open Bug Solutions / Comments table
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS comments (
+        id SERIAL PRIMARY KEY,
+        bug_id INT NOT NULL REFERENCES bugs(id) ON DELETE CASCADE,
+        author_id INT REFERENCES users(id) ON DELETE SET NULL,
+        content TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+
+    // In-App Notifications table
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS notifications (
+        id SERIAL PRIMARY KEY,
+        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        message TEXT NOT NULL,
+        is_read BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+
+    // Ensure missing columns exist if tables were created earlier
     await db.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT DEFAULT 50;`);
     await db.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS level INT DEFAULT 1;`);
     await db.query(`ALTER TABLE projects ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '';`);
@@ -95,6 +133,16 @@ const authMiddleware = (req, res, next) => {
   }
 };
 
+// Helper to get user name safely
+async function getUserName(userId) {
+  try {
+    const r = await db.query('SELECT name FROM users WHERE id = $1', [userId]);
+    return r.rows[0]?.name || 'A team member';
+  } catch {
+    return 'A team member';
+  }
+}
+
 // ==================== 1. AUTH ROUTES ====================
 app.post('/api/auth/register', async (req, res) => {
   try {
@@ -109,7 +157,7 @@ app.post('/api/auth/register', async (req, res) => {
       [name, email, hashed]
     );
     const user = result.rows[0];
-    const token = jwt.sign({ id: user.id, email: user.email }, JWT_SECRET, { expiresIn: '7d' });
+    const token = jwt.sign({ id: user.id, email: user.email, name: user.name }, JWT_SECRET, { expiresIn: '7d' });
     res.json({ token, user });
   } catch (err) {
     console.error('Register error:', err);
@@ -129,7 +177,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (!valid) {
       return res.status(400).json({ error: 'Invalid email or password' });
     }
-    const token = jwt.sign({ id: user.id, email: user.email }, JWT_SECRET, { expiresIn: '7d' });
+    const token = jwt.sign({ id: user.id, email: user.email, name: user.name }, JWT_SECRET, { expiresIn: '7d' });
     res.json({
       token,
       user: { id: user.id, name: user.name, email: user.email, points: user.points || 0, level: user.level || 1 }
@@ -192,25 +240,41 @@ app.post('/api/auth/projects', authMiddleware, async (req, res) => {
   }
 });
 
+// Invite member + Gmail & In-App Notification
 app.post('/api/auth/projects/:projectId/invite', authMiddleware, async (req, res) => {
   try {
     const { projectId } = req.params;
     const { email, role } = req.body;
 
-    const userRes = await db.query('SELECT id FROM users WHERE email = $1', [email]);
+    const userRes = await db.query('SELECT id, name, email FROM users WHERE email = $1', [email]);
     if (userRes.rows.length === 0) {
       return res.status(404).json({ error: 'No user found with this email. Ask them to register first.' });
     }
-    const targetUserId = userRes.rows[0].id;
+    const targetUser = userRes.rows[0];
 
     await db.query(
       `INSERT INTO project_members (project_id, user_id, role) 
        VALUES ($1, $2, $3) 
        ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
-      [projectId, targetUserId, role]
+      [projectId, targetUser.id, role]
     );
 
-    res.json({ message: `Invited successfully as ${role}` });
+    const projRes = await db.query('SELECT name FROM projects WHERE id = $1', [projectId]);
+    const projectName = projRes.rows[0]?.name || 'a workspace';
+    const inviterName = await getUserName(req.user.id);
+
+    // Send In-App + Gmail Notification
+    await notifyUser({
+      userId: targetUser.id,
+      email: targetUser.email,
+      subject: `Workspace Invitation: ${projectName} (BugTrack BD)`,
+      heading: `You have been invited to ${projectName}!`,
+      message: `<strong>${inviterName}</strong> invited you to join <b>${projectName}</b> as a <b>${role}</b>. Open BugTrack BD to start collaborating and tracking bugs.`,
+      actionUrl: CLIENT_URL,
+      actionText: 'Open Workspace',
+    });
+
+    res.json({ message: `Invited successfully as ${role} and notification sent!` });
   } catch (err) {
     console.error('Invite error:', err);
     res.status(500).json({ error: err.message || 'Failed to invite member' });
@@ -252,9 +316,12 @@ app.get('/api/projects/:projectId/bugs', authMiddleware, async (req, res) => {
     const { projectId } = req.params;
     const { q = '' } = req.query;
     const result = await db.query(
-      `SELECT * FROM bugs 
-       WHERE project_id = $1 AND (title ILIKE $2 OR COALESCE(description, '') ILIKE $2 OR COALESCE(module, '') ILIKE $2)
-       ORDER BY id DESC`,
+      `SELECT b.*, u.name AS reporter_name, a.name AS assignee_name
+       FROM bugs b
+       LEFT JOIN users u ON b.reporter_id = u.id
+       LEFT JOIN users a ON b.assignee_id = a.id
+       WHERE b.project_id = $1 AND (b.title ILIKE $2 OR COALESCE(b.description, '') ILIKE $2 OR COALESCE(b.module, '') ILIKE $2)
+       ORDER BY b.id DESC`,
       [projectId, `%${q}%`]
     );
     res.json(result.rows);
@@ -300,12 +367,23 @@ app.post('/api/projects/:projectId/bugs', authMiddleware, upload.none(), async (
       ]
     );
 
+    const newBug = result.rows[0];
+
+    // Log creation in Activity Timeline
+    try {
+      await db.query(
+        `INSERT INTO bug_history (bug_id, user_id, field_changed, old_value, new_value)
+         VALUES ($1, $2, 'created', NULL, $3)`,
+        [newBug.id, req.user.id, `Reported bug in module "${newBug.module}"`]
+      );
+    } catch (_) {}
+
     await db.query(
       'UPDATE users SET points = COALESCE(points, 0) + 15, level = GREATEST(1, (COALESCE(points, 0) + 15) / 100 + 1) WHERE id = $1',
       [req.user.id]
     );
 
-    res.json(result.rows[0]);
+    res.json(newBug);
   } catch (err) {
     console.error('Create bug error:', err);
     res.status(500).json({ error: err.message || 'Failed to create bug' });
@@ -338,12 +416,35 @@ app.patch('/api/projects/:projectId/bugs/:bugId/state', authMiddleware, async (r
       [state, updatedAssignee, bugId]
     );
 
+    // Log status change in Activity Timeline
+    try {
+      await db.query(
+        `INSERT INTO bug_history (bug_id, user_id, field_changed, old_value, new_value)
+         VALUES ($1, $2, 'state', $3, $4)`,
+        [bugId, req.user.id, bug.state, `${state} (Module: ${bug.module || 'General'})`]
+      );
+    } catch (_) {}
+
     if (state === 'Fixed' || state === 'Verified' || state === 'Closed') {
       const xpGain = state === 'Closed' ? 30 : 20;
       await db.query(
         'UPDATE users SET points = COALESCE(points, 0) + $1, level = GREATEST(1, (COALESCE(points, 0) + $1) / 100 + 1) WHERE id = $2',
         [xpGain, req.user.id]
       );
+    }
+
+    // Send Gmail + In-App Notification to reporter & assignee
+    const actorName = await getUserName(req.user.id);
+    const recipients = [...new Set([bug.reporter_id, updatedAssignee].filter((id) => id && id !== req.user.id))];
+    for (const uid of recipients) {
+      await notifyUser({
+        userId: uid,
+        subject: `Bug Updated (#${bug.project_bug_number}): ${bug.state} → ${state}`,
+        heading: `Bug status changed to ${state}`,
+        message: `<strong>${actorName}</strong> updated bug <b>${bug.title}</b> (Module: ${bug.module || 'General'}) from <b>${bug.state}</b> to <b>${state}</b>.`,
+        actionUrl: `${CLIENT_URL}/?sharedBug=${bug.id}`,
+        actionText: 'View Bug Update',
+      });
     }
 
     res.json(updateRes.rows[0]);
@@ -387,6 +488,160 @@ app.get('/api/projects/:projectId/analytics', authMiddleware, async (req, res) =
   } catch (err) {
     console.error('Analytics error:', err);
     res.status(500).json({ error: err.message || 'Failed to load analytics' });
+  }
+});
+
+// ==================== 6. NOTIFICATIONS (IN-APP BELL) ====================
+app.get('/api/notifications', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await db.query(
+      'SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30',
+      [req.user.id]
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/notifications/:id/read', authMiddleware, async (req, res) => {
+  try {
+    await db.query(
+      'UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2',
+      [req.params.id, req.user.id]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== 7. ACTIVITY TIMELINE ====================
+app.get('/api/bugs/:bugId/timeline', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await db.query(
+      `SELECT h.*, u.name AS actor_name, u.email AS actor_email
+       FROM bug_history h
+       LEFT JOIN users u ON h.user_id = u.id
+       WHERE h.bug_id = $1
+       ORDER BY h.changed_at DESC`,
+      [req.params.bugId]
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== 8. OPEN BUG SHARING & SOLUTIONS ====================
+app.get('/api/public/bugs/:bugId', async (req, res) => {
+  try {
+    const bugRes = await db.query(
+      `SELECT b.*, u.name AS reporter_name, a.name AS assignee_name
+       FROM bugs b
+       LEFT JOIN users u ON b.reporter_id = u.id
+       LEFT JOIN users a ON b.assignee_id = a.id
+       WHERE b.id = $1`,
+      [req.params.bugId]
+    );
+    if (!bugRes.rows.length) return res.status(404).json({ error: 'Bug not found' });
+
+    const commentsRes = await db.query(
+      `SELECT c.*, u.name AS author_name
+       FROM comments c
+       LEFT JOIN users u ON c.author_id = u.id
+       WHERE c.bug_id = $1
+       ORDER BY c.created_at ASC`,
+      [req.params.bugId]
+    );
+
+    res.json({ bug: bugRes.rows[0], solutions: commentsRes.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/public/bugs/:bugId/solutions', authMiddleware, async (req, res) => {
+  const { content } = req.body;
+  if (!content || !content.trim()) {
+    return res.status(400).json({ error: 'Solution content is required' });
+  }
+  try {
+    const { rows } = await db.query(
+      `INSERT INTO comments (bug_id, author_id, content)
+       VALUES ($1, $2, $3) RETURNING *`,
+      [req.params.bugId, req.user.id, content.trim()]
+    );
+
+    const actorName = await getUserName(req.user.id);
+    try {
+      await db.query(
+        `INSERT INTO bug_history (bug_id, user_id, field_changed, old_value, new_value)
+         VALUES ($1, $2, 'solution_posted', NULL, $3)`,
+        [req.params.bugId, req.user.id, content.trim().slice(0, 120)]
+      );
+    } catch (_) {}
+
+    const bugRes = await db.query('SELECT * FROM bugs WHERE id = $1', [req.params.bugId]);
+    if (bugRes.rows.length) {
+      const bug = bugRes.rows[0];
+      const recipients = [...new Set([bug.reporter_id, bug.assignee_id].filter((id) => id && id !== req.user.id))];
+      for (const uid of recipients) {
+        await notifyUser({
+          userId: uid,
+          subject: `New Solution on Bug #${bug.project_bug_number}: ${bug.title}`,
+          heading: 'Someone posted a solution!',
+          message: `<strong>${actorName}</strong> posted a solution on <b>${bug.title}</b>:<br/>"${content.trim().slice(0, 200)}"`,
+          actionUrl: `${CLIENT_URL}/?sharedBug=${bug.id}`,
+          actionText: 'View Solution',
+        });
+      }
+    }
+
+    res.status(201).json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== 9. ✨ AI AUTO-FIX (GEMINI) ====================
+app.post('/api/bugs/:bugId/ai-fix', authMiddleware, async (req, res) => {
+  try {
+    const bugRes = await db.query('SELECT * FROM bugs WHERE id = $1', [req.params.bugId]);
+    if (!bugRes.rows.length) return res.status(404).json({ error: 'Bug not found' });
+    const bug = bugRes.rows[0];
+
+    const suggestion = await generateAIFix(bug);
+    const actorName = await getUserName(req.user.id);
+
+    try {
+      await db.query(
+        `INSERT INTO comments (bug_id, author_id, content) VALUES ($1, $2, $3)`,
+        [bug.id, req.user.id, `🤖 AI Auto-Fix Suggestion:\n\n${suggestion}`]
+      );
+      await db.query(
+        `INSERT INTO bug_history (bug_id, user_id, field_changed, old_value, new_value)
+         VALUES ($1, $2, 'ai_fix_generated', NULL, 'Gemini AI Fix generated')`,
+        [bug.id, req.user.id]
+      );
+    } catch (_) {}
+
+    const recipients = [...new Set([bug.reporter_id, bug.assignee_id].filter(Boolean))];
+    for (const uid of recipients) {
+      await notifyUser({
+        userId: uid,
+        subject: `AI Fix Ready for Bug: ${bug.title}`,
+        heading: 'AI Auto-Fix Suggestion Generated',
+        message: `<strong>${actorName}</strong> generated an AI fix suggestion for <b>${bug.title}</b>.`,
+        actionUrl: `${CLIENT_URL}/?sharedBug=${bug.id}`,
+        actionText: 'View AI Fix',
+      });
+    }
+
+    res.json({ suggestion });
+  } catch (err) {
+    console.error('AI FIX ERROR:', err.message);
+    res.status(500).json({ error: err.message });
   }
 });
 
