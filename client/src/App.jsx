@@ -8,7 +8,7 @@ import {
   LayoutDashboard, Kanban, Flame, Trophy, Search, AlertCircle, Clock,
   CheckCircle2, ArrowRight, ShieldCheck, Users, X, Activity, Layers,
   Command, PanelLeftClose, PanelLeftOpen, ChevronRight, Zap, Terminal,
-  Crown, Medal, Monitor, Cpu, Filter, Check
+  Crown, Medal, Monitor, Cpu, Filter, Check, Bell, Share2, History, Loader2, Copy
 } from 'lucide-react';
 
 export default function App() {
@@ -25,6 +25,14 @@ export default function App() {
   const [cmdQuery, setCmdQuery] = useState('');
   const [selectedBug, setSelectedBug] = useState(null);
   const [severityFilter, setSeverityFilter] = useState('All');
+
+  // New Collaborative & AI States
+  const [notifications, setNotifications] = useState([]);
+  const [showNotifDropdown, setShowNotifDropdown] = useState(false);
+  const [aiFixResult, setAiFixResult] = useState(null);
+  const [aiFixLoading, setAiFixLoading] = useState(false);
+  const [bugHistory, setBugHistory] = useState([]);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const [projectsList, setProjectsList] = useState([]);
   const [projectId, setProjectId] = useState(() => Number(localStorage.getItem('activeProjectId')) || null);
@@ -58,6 +66,7 @@ export default function App() {
         setShowCmdPalette(false);
         setShowReportModal(false);
         setSelectedBug(null);
+        setShowNotifDropdown(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -73,6 +82,7 @@ export default function App() {
   useEffect(() => {
     if (user) {
       fetchUserProjects();
+      fetchNotifications();
     }
   }, [user]);
 
@@ -81,6 +91,69 @@ export default function App() {
       fetchProjectData();
     }
   }, [user, projectId, search]);
+
+  useEffect(() => {
+    if (selectedBug && projectId) {
+      setAiFixResult(null);
+      setCopiedLink(false);
+      fetchBugHistory(selectedBug.id);
+    } else {
+      setBugHistory([]);
+    }
+  }, [selectedBug?.id, projectId]);
+
+  const fetchNotifications = async () => {
+    try {
+      const { data } = await API.get('/notifications');
+      setNotifications(Array.isArray(data) ? data : []);
+    } catch {
+      setNotifications([]);
+    }
+  };
+
+  const handleMarkNotificationsRead = async () => {
+    try {
+      await API.patch('/notifications/read');
+      setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
+    } catch {
+      // Fallback UI update
+      setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
+    }
+  };
+
+  const fetchBugHistory = async (bugId) => {
+    try {
+      const { data } = await API.get(`/projects/${projectId}/bugs/${bugId}/history`);
+      setBugHistory(Array.isArray(data) ? data : []);
+    } catch {
+      setBugHistory([]);
+    }
+  };
+
+  const handleGenerateAIFix = async () => {
+    if (!selectedBug || !projectId) return;
+    setAiFixLoading(true);
+    setAiFixResult(null);
+    try {
+      const { data } = await API.post(`/projects/${projectId}/bugs/${selectedBug.id}/ai-fix`);
+      setAiFixResult(data.suggestion || data.fix || JSON.stringify(data));
+    } catch (err) {
+      setAiFixResult(
+        `⚠️ AI Fix Error: ${err.response?.data?.error || err.message || 'Could not reach AI service. Check GEMINI_API_KEY in Render.'}`
+      );
+    } finally {
+      setAiFixLoading(false);
+    }
+  };
+
+  const handleShareBug = () => {
+    if (!selectedBug) return;
+    const shareUrl = `${window.location.origin}/?project=${projectId}&bug=${selectedBug.id}`;
+    navigator.clipboard.writeText(shareUrl).then(() => {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    });
+  };
 
   const fetchUserProjects = async () => {
     try {
@@ -144,6 +217,7 @@ export default function App() {
     setUser(null);
     setProjectsList([]);
     setBugs([]);
+    setNotifications([]);
   };
 
   const handleCreateProject = async (e) => {
@@ -167,6 +241,7 @@ export default function App() {
       await API.post(`/auth/projects/${projectId}/invite`, { email: inviteEmail, role: inviteRole });
       setInviteEmail('');
       alert(`Member invited as ${inviteRole}!`);
+      fetchNotifications();
     } catch (err) {
       alert(err.response?.data?.error || 'Failed to invite member');
     }
@@ -210,6 +285,7 @@ export default function App() {
       setShowReportModal(false);
       setActiveTab('kanban');
       fetchProjectData();
+      fetchNotifications();
     } catch (err) {
       alert(err.response?.data?.error || 'Failed to submit bug');
     }
@@ -222,6 +298,8 @@ export default function App() {
         assignee_id: nextState === 'Assigned' ? user.id : undefined
       });
       fetchProjectData();
+      fetchBugHistory(bugId);
+      fetchNotifications();
     } catch (err) {
       alert(err.response?.data?.error || 'State transition blocked by SRS rules');
     }
@@ -354,6 +432,7 @@ export default function App() {
   const userPoints = user.points || 0;
   const progressPercent = Math.min(100, (userPoints % 100));
   const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const unreadNotifCount = notifications.filter(n => !n.is_read).length;
 
   const visibleBugs = severityFilter === 'All'
     ? bugs
@@ -385,7 +464,6 @@ export default function App() {
 
   return (
     <div className={`min-h-screen flex transition-colors font-sans relative ${darkMode ? 'bg-[#070B14] text-slate-100' : 'bg-[#F5F7FB] text-slate-900'}`}>
-      {/* Subtle Engineering Dot Pattern Background */}
       <div
         className="fixed inset-0 pointer-events-none"
         style={{
@@ -398,7 +476,6 @@ export default function App() {
       {/* ==================== COLLAPSIBLE SIDEBAR ==================== */}
       <aside className={`${sidebarCollapsed ? 'w-20' : 'w-64'} shrink-0 border-r flex flex-col justify-between p-3.5 transition-all duration-200 hidden md:flex relative z-20 ${darkMode ? 'bg-[#0D1322] border-slate-800 text-slate-100' : 'bg-white border-slate-200/90 text-slate-900'}`}>
         <div className="space-y-5">
-          {/* Brand Header */}
           <div className="flex items-center justify-between px-1.5 pt-1">
             <div className="flex items-center gap-2.5 overflow-hidden">
               <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-violet-600 to-emerald-400 flex items-center justify-center text-white shadow-lg shadow-indigo-600/25 shrink-0">
@@ -420,7 +497,6 @@ export default function App() {
             </button>
           </div>
 
-          {/* Ctrl+K Command Trigger */}
           <button
             onClick={() => setShowCmdPalette(true)}
             className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-xs transition ${darkMode ? 'bg-slate-800/90 border-slate-700 text-slate-200 hover:border-indigo-400' : 'bg-slate-100/90 border-slate-200 text-slate-600 hover:border-indigo-400'}`}
@@ -436,7 +512,6 @@ export default function App() {
             )}
           </button>
 
-          {/* Navigation Menu */}
           <div className="space-y-1">
             {!sidebarCollapsed && (
               <div className={`px-3 pb-1 text-[10px] font-bold uppercase tracking-widest ${subtleText}`}>Workspace</div>
@@ -473,7 +548,6 @@ export default function App() {
             })}
           </div>
 
-          {/* Gamification XP Card */}
           {!sidebarCollapsed && (
             <div className="p-4 rounded-2xl bg-gradient-to-br from-[#0F172A] via-[#1E1B4B] to-[#0F172A] text-white border border-indigo-500/30 shadow-xl space-y-3 relative overflow-hidden">
               <div className="absolute -right-6 -top-6 w-20 h-20 bg-indigo-500/20 rounded-full blur-xl pointer-events-none" />
@@ -496,7 +570,6 @@ export default function App() {
           )}
         </div>
 
-        {/* Bottom Profile Bar */}
         <div className={`pt-3 border-t flex items-center justify-between gap-2 ${darkMode ? 'border-slate-800' : 'border-slate-200/80'}`}>
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-emerald-500 text-white font-bold text-sm flex items-center justify-center shrink-0 shadow-sm">
@@ -524,21 +597,21 @@ export default function App() {
       {/* ==================== MAIN WORKSPACE SHELL ==================== */}
       <div className="flex-1 flex flex-col min-w-0 relative z-10">
         {/* Top Utility Bar */}
-        <header className={`h-14 backdrop-blur-xl border-b px-6 flex items-center justify-between gap-4 sticky top-0 z-20 ${darkMode ? 'bg-[#0D1322]/90 border-slate-800 text-slate-100' : 'bg-white/85 border-slate-200/80 text-slate-900'}`}>
-          <div className="flex items-center gap-2 text-xs font-medium">
-            <span className={subtleText}>BugTrack</span>
-            <ChevronRight className={`w-3.5 h-3.5 ${subtleText}`} />
-            <span className={`font-bold capitalize ${darkMode ? 'text-white' : 'text-slate-900'}`}>{activeTab}</span>
+        <header className={`h-14 backdrop-blur-xl border-b px-4 sm:px-6 flex items-center justify-between gap-2 sticky top-0 z-20 ${darkMode ? 'bg-[#0D1322]/90 border-slate-800 text-slate-100' : 'bg-white/85 border-slate-200/80 text-slate-900'}`}>
+          <div className="flex items-center gap-2 text-xs font-medium min-w-0">
+            <span className={`${subtleText} hidden sm:inline`}>BugTrack</span>
+            <ChevronRight className={`w-3.5 h-3.5 ${subtleText} hidden sm:inline`} />
+            <span className={`font-bold capitalize truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{activeTab}</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {projectsList.length > 0 && (
-              <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border ${darkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100/90 border-slate-200 text-slate-900'}`}>
-                <FolderKanban className="w-3.5 h-3.5 text-indigo-500" />
+              <div className={`flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl border ${darkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100/90 border-slate-200 text-slate-900'}`}>
+                <FolderKanban className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                 <select
                   value={projectId || ''}
                   onChange={e => setProjectId(Number(e.target.value))}
-                  className={`bg-transparent text-xs font-bold focus:outline-none max-w-[170px] truncate ${darkMode ? 'text-white bg-slate-800' : 'text-slate-900'}`}
+                  className={`bg-transparent text-xs font-bold focus:outline-none max-w-[110px] sm:max-w-[170px] truncate ${darkMode ? 'text-white bg-slate-800' : 'text-slate-900'}`}
                 >
                   {projectsList.map(p => (
                     <option key={p.id} value={p.id} className={darkMode ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'}>
@@ -549,12 +622,57 @@ export default function App() {
               </div>
             )}
 
+            {/* Notification Bell */}
+            <div className="relative">
+              <button
+                onClick={() => setShowNotifDropdown(prev => !prev)}
+                className={`p-2 rounded-xl border transition relative ${darkMode ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                title="Notifications"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                    {unreadNotifCount}
+                  </span>
+                )}
+              </button>
+
+              {showNotifDropdown && (
+                <div className={`absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl border shadow-2xl overflow-hidden z-50 ${darkMode ? 'bg-[#0D1322] border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}>
+                  <div className={`px-4 py-3 border-b flex items-center justify-between ${darkMode ? 'border-slate-800' : 'border-slate-100'}`}>
+                    <span className="font-bold text-xs">Notifications</span>
+                    {unreadNotifCount > 0 && (
+                      <button onClick={handleMarkNotificationsRead} className="text-[11px] font-semibold text-indigo-500 hover:underline">
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-64 overflow-y-auto divide-y dark:divide-slate-800 divide-slate-100">
+                    {notifications.length === 0 ? (
+                      <div className={`p-6 text-center text-xs ${subtleText}`}>No notifications yet.</div>
+                    ) : (
+                      notifications.map((n, i) => (
+                        <div key={n.id || i} className={`p-3.5 text-xs leading-relaxed ${!n.is_read ? (darkMode ? 'bg-indigo-500/10' : 'bg-indigo-50/70') : ''}`}>
+                          <p>{n.message}</p>
+                          {n.created_at && (
+                            <span className={`block text-[10px] mt-1 ${subtleText}`}>
+                              {new Date(n.created_at).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               onClick={() => i18n.changeLanguage(i18n.language === 'en' ? 'bn' : 'en')}
-              className={`flex items-center gap-1.5 border px-2.5 py-1.5 rounded-xl text-xs font-semibold transition ${darkMode ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'}`}
+              className={`flex items-center gap-1 border px-2 py-1.5 rounded-xl text-xs font-semibold transition ${darkMode ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'}`}
             >
               <Globe className="w-3.5 h-3.5 text-indigo-500" />
-              {i18n.language === 'en' ? 'EN' : 'বাংলা'}
+              <span className="hidden sm:inline">{i18n.language === 'en' ? 'EN' : 'বাংলা'}</span>
             </button>
 
             <button
@@ -593,8 +711,7 @@ export default function App() {
         </div>
 
         {/* ==================== PAGE CONTENT ==================== */}
-        <main className="flex-1 max-w-7xl w-full mx-auto p-6 space-y-6">
-          {/* Hero Greeting Header — Immune to global h1 CSS overrides */}
+        <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="inline-flex items-center gap-2 text-[11px] font-mono font-bold uppercase tracking-wider text-indigo-500">
@@ -631,66 +748,63 @@ export default function App() {
             </div>
           </div>
 
-          {/* ==================== TAB 1: BENTO OVERVIEW DASHBOARD ==================== */}
+          {/* ==================== TAB 1: OVERVIEW ==================== */}
           {activeTab === 'overview' && (
             <div className="space-y-6">
-              {/* Top 4 KPI Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className={`p-5 rounded-2xl border shadow-xs transition ${surfaceCard}`}>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className={`p-4 sm:p-5 rounded-2xl border shadow-xs transition ${surfaceCard}`}>
                   <div className={`flex items-center justify-between text-xs font-semibold ${mutedText}`}>
                     <span>Total Issues</span>
                     <div className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-500 flex items-center justify-center">
                       <Bug className="w-4 h-4" />
                     </div>
                   </div>
-                  <div className="text-3xl font-extrabold font-mono mt-2">{bugs.length}</div>
-                  <div className={`text-[11px] mt-1 ${subtleText}`}>Tracked in {activeProjectObj?.name || 'project'}</div>
+                  <div className="text-2xl sm:text-3xl font-extrabold font-mono mt-2">{bugs.length}</div>
+                  <div className={`text-[11px] mt-1 truncate ${subtleText}`}>Tracked in {activeProjectObj?.name || 'project'}</div>
                 </div>
 
-                <div className={`p-5 rounded-2xl border shadow-xs transition ${surfaceCard}`}>
+                <div className={`p-4 sm:p-5 rounded-2xl border shadow-xs transition ${surfaceCard}`}>
                   <div className={`flex items-center justify-between text-xs font-semibold ${mutedText}`}>
                     <span>Needs Triage</span>
                     <div className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-500 flex items-center justify-center">
                       <AlertCircle className="w-4 h-4" />
                     </div>
                   </div>
-                  <div className="text-3xl font-extrabold font-mono mt-2 text-rose-500">{openCount}</div>
+                  <div className="text-2xl sm:text-3xl font-extrabold font-mono mt-2 text-rose-500">{openCount}</div>
                   <div className={`text-[11px] mt-1 ${subtleText}`}>Open & Assigned queue</div>
                 </div>
 
-                <div className={`p-5 rounded-2xl border shadow-xs transition ${surfaceCard}`}>
+                <div className={`p-4 sm:p-5 rounded-2xl border shadow-xs transition ${surfaceCard}`}>
                   <div className={`flex items-center justify-between text-xs font-semibold ${mutedText}`}>
-                    <span>Active Engineering</span>
+                    <span>Active</span>
                     <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center">
                       <Clock className="w-4 h-4" />
                     </div>
                   </div>
-                  <div className="text-3xl font-extrabold font-mono mt-2 text-amber-500">{inProgressCount}</div>
-                  <div className={`text-[11px] mt-1 ${subtleText}`}>In Progress & Awaiting QA</div>
+                  <div className="text-2xl sm:text-3xl font-extrabold font-mono mt-2 text-amber-500">{inProgressCount}</div>
+                  <div className={`text-[11px] mt-1 ${subtleText}`}>In Progress & QA</div>
                 </div>
 
-                <div className={`p-5 rounded-2xl border shadow-xs transition ${surfaceCard}`}>
+                <div className={`p-4 sm:p-5 rounded-2xl border shadow-xs transition ${surfaceCard}`}>
                   <div className={`flex items-center justify-between text-xs font-semibold ${mutedText}`}>
-                    <span>Verified & Closed</span>
+                    <span>Closed</span>
                     <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
                       <CheckCircle2 className="w-4 h-4" />
                     </div>
                   </div>
-                  <div className="text-3xl font-extrabold font-mono mt-2 text-emerald-500">{closedCount}</div>
-                  <div className={`text-[11px] mt-1 ${subtleText}`}>{resolutionRate}% sprint completion</div>
+                  <div className="text-2xl sm:text-3xl font-extrabold font-mono mt-2 text-emerald-500">{closedCount}</div>
+                  <div className={`text-[11px] mt-1 ${subtleText}`}>{resolutionRate}% completion</div>
                 </div>
               </div>
 
-              {/* Bento Grid: Live Issue Feed + Circular Sprint Health + Hotspots */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                {/* Live Issue Feed */}
-                <div className={`lg:col-span-2 p-6 rounded-2xl border shadow-xs space-y-4 ${surfaceCard}`}>
+                <div className={`lg:col-span-2 p-5 sm:p-6 rounded-2xl border shadow-xs space-y-4 ${surfaceCard}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="font-bold text-sm flex items-center gap-2">
                         <Activity className="w-4 h-4 text-indigo-500" /> Live Issue Stream
                       </div>
-                      <p className={`text-xs ${subtleText}`}>Click any issue to inspect details & advance state</p>
+                      <p className={`text-xs ${subtleText}`}>Click any issue to inspect details, run AI fix & view timeline</p>
                     </div>
                     <button onClick={() => setActiveTab('kanban')} className="text-xs font-bold text-indigo-500 hover:underline">
                       Open Kanban Board →
@@ -735,9 +849,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Right Column: Circular Sprint Health Ring + Module Hotspots */}
                 <div className="space-y-6">
-                  {/* Circular Sprint Health Ring Card */}
                   <div className={`p-5 rounded-2xl border shadow-xs flex items-center justify-between gap-4 ${surfaceCard}`}>
                     <div className="space-y-2">
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-500">
@@ -745,7 +857,7 @@ export default function App() {
                       </div>
                       <div className="font-bold text-base">Resolution Velocity</div>
                       <p className={`text-xs leading-relaxed ${mutedText}`}>
-                        {closedCount} of {bugs.length} issues verified & closed under DR-3 rules.
+                        {closedCount} of {bugs.length} issues verified & closed.
                       </p>
                     </div>
                     <div className="relative w-24 h-24 shrink-0 flex items-center justify-center">
@@ -769,7 +881,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Module Hotspots Card */}
                   <div className={`p-5 rounded-2xl border shadow-xs space-y-4 ${surfaceCard}`}>
                     <div>
                       <div className="font-bold text-sm flex items-center gap-2">
@@ -809,12 +920,11 @@ export default function App() {
             </div>
           )}
 
-          {/* ==================== TAB 2: KANBAN ISSUE BOARD ==================== */}
+          {/* ==================== TAB 2: KANBAN ==================== */}
           {activeTab === 'kanban' && (
             <div className="space-y-4">
-              {/* Filter & Search Toolbar */}
               <div className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl border shadow-xs ${surfaceCard}`}>
-                <div className="relative flex-1 min-w-[220px] max-w-md">
+                <div className="relative flex-1 min-w-[200px] max-w-md">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     value={search} onChange={e => setSearch(e.target.value)}
@@ -823,7 +933,6 @@ export default function App() {
                   />
                 </div>
 
-                {/* Severity Quick Filter Pills */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className={`text-xs mr-1 inline-flex items-center gap-1 ${mutedText}`}>
                     <Filter className="w-3.5 h-3.5" /> Severity:
@@ -844,12 +953,11 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 6-Column Kanban Grid */}
               <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3">
                 {states.map(st => {
                   const colBugs = visibleBugs.filter(b => b.state === st);
                   return (
-                    <div key={st} className={`p-3 rounded-2xl border flex flex-col min-h-[420px] ${darkMode ? 'bg-[#0D1322] border-slate-800' : 'bg-slate-100/80 border-slate-200/80'}`}>
+                    <div key={st} className={`p-3 rounded-2xl border flex flex-col min-h-[260px] lg:min-h-[420px] ${darkMode ? 'bg-[#0D1322] border-slate-800' : 'bg-slate-100/80 border-slate-200/80'}`}>
                       <div className="flex items-center justify-between px-1 mb-3 gap-1">
                         <span className={`flex items-center gap-1.5 font-bold text-[11px] uppercase tracking-wider truncate ${darkMode ? 'text-slate-100' : 'text-slate-700'}`}>
                           <span className={`w-2 h-2 rounded-full shrink-0 ${stateDotColor[st]}`} />
@@ -916,9 +1024,7 @@ export default function App() {
                   <div
                     key={item.module}
                     className={`p-6 rounded-2xl border transition shadow-xs ${
-                      item.count >= 3
-                        ? 'bg-rose-500/10 border-rose-500/40'
-                        : surfaceCard
+                      item.count >= 3 ? 'bg-rose-500/10 border-rose-500/40' : surfaceCard
                     }`}
                   >
                     <div className="flex items-center justify-between">
@@ -935,7 +1041,7 @@ export default function App() {
             </div>
           )}
 
-          {/* ==================== TAB 4: PODIUM LEADERBOARD ==================== */}
+          {/* ==================== TAB 4: LEADERBOARD ==================== */}
           {activeTab === 'leaderboard' && (
             <div className="max-w-3xl mx-auto space-y-6">
               {leaderboard.length > 0 && (
@@ -994,20 +1100,20 @@ export default function App() {
             </div>
           )}
 
-          {/* ==================== TAB 5: WORKSPACES & TEAM ==================== */}
+          {/* ==================== TAB 5: WORKSPACES ==================== */}
           {activeTab === 'projects' && (
             <div className="max-w-2xl mx-auto space-y-6">
               <form onSubmit={handleCreateProject} className={`p-6 rounded-2xl border space-y-3 shadow-xs ${surfaceCard}`}>
                 <div className="font-bold text-sm flex items-center gap-2">
                   <FolderKanban className="w-4 h-4 text-indigo-500" /> Create New Workspace (FR-5)
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     value={projectName} onChange={e => setProjectName(e.target.value)}
                     placeholder="Project Name (e.g. University Portal)"
                     className={`flex-1 border rounded-xl px-3.5 py-2.5 text-sm ${inputSurface}`}
                   />
-                  <button className="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-1.5 shadow-md shadow-indigo-600/20">
+                  <button className="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 shadow-md shadow-indigo-600/20">
                     <Plus className="w-4 h-4" /> Create
                   </button>
                 </div>
@@ -1018,7 +1124,7 @@ export default function App() {
                   <div className="font-bold text-sm flex items-center gap-2">
                     <Users className="w-4 h-4 text-emerald-500" /> Invite Team Member to {activeProjectObj.name}
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-col sm:flex-row gap-2">
                     <input
                       required type="email" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)}
                       placeholder="teammate@email.com"
@@ -1071,7 +1177,7 @@ export default function App() {
       {selectedBug && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex justify-end" onClick={() => setSelectedBug(null)}>
           <div
-            className={`w-full max-w-md h-full border-l p-6 flex flex-col justify-between overflow-y-auto shadow-2xl ${darkMode ? 'bg-[#0D1322] border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}
+            className={`w-full max-w-lg h-full border-l p-5 sm:p-6 flex flex-col justify-between overflow-y-auto shadow-2xl ${darkMode ? 'bg-[#0D1322] border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}
             onClick={e => e.stopPropagation()}
           >
             <div className="space-y-5">
@@ -1084,9 +1190,23 @@ export default function App() {
                     {selectedBug.severity}
                   </span>
                 </div>
-                <button onClick={() => setSelectedBug(null)} className={`p-1.5 rounded-lg ${darkMode ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-600'}`}>
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={handleShareBug}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                      copiedLink
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
+                        : darkMode ? 'border-slate-700 text-slate-200 hover:bg-slate-800' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                    title="Copy shareable bug link"
+                  >
+                    {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                    {copiedLink ? 'Copied!' : 'Share'}
+                  </button>
+                  <button onClick={() => setSelectedBug(null)} className={`p-1.5 rounded-lg ${darkMode ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-600'}`}>
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               <div>
@@ -1094,6 +1214,29 @@ export default function App() {
                 <p className={`text-xs mt-1 ${mutedText}`}>Module: <strong>{selectedBug.module}</strong></p>
               </div>
 
+              {/* AI Auto-Fix Section */}
+              <div className={`p-4 rounded-2xl border space-y-3 ${darkMode ? 'bg-indigo-950/30 border-indigo-500/30' : 'bg-indigo-50/70 border-indigo-200'}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-xs text-indigo-500">
+                    <Sparkles className="w-4 h-4" /> Gemini AI Bug Assistant
+                  </div>
+                  <button
+                    onClick={handleGenerateAIFix}
+                    disabled={aiFixLoading}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:brightness-110 text-white text-xs font-bold shadow-sm disabled:opacity-60 transition"
+                  >
+                    {aiFixLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    {aiFixLoading ? 'Analyzing...' : 'Fix with AI'}
+                  </button>
+                </div>
+                {aiFixResult && (
+                  <div className={`p-3 rounded-xl text-xs whitespace-pre-wrap leading-relaxed border max-h-60 overflow-y-auto ${darkMode ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-indigo-100 text-slate-800'}`}>
+                    {aiFixResult}
+                  </div>
+                )}
+              </div>
+
+              {/* State Machine Pipeline */}
               <div className={`p-4 rounded-2xl border space-y-2.5 ${darkMode ? 'bg-slate-800/70 border-slate-700' : 'bg-slate-50 border-slate-200/70'}`}>
                 <div className={`text-[11px] font-bold uppercase tracking-wider ${subtleText}`}>State Machine Pipeline</div>
                 <div className="grid grid-cols-6 gap-1">
@@ -1144,10 +1287,37 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                {/* Activity Timeline */}
+                <div>
+                  <div className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${subtleText}`}>
+                    <History className="w-3.5 h-3.5 text-emerald-500" /> Activity Timeline
+                  </div>
+                  <div className={`mt-1.5 p-3 rounded-xl border space-y-2 ${darkMode ? 'bg-slate-800/60 border-slate-700' : 'bg-slate-50 border-slate-200/70'}`}>
+                    {bugHistory.length === 0 ? (
+                      <p className={`text-xs ${subtleText}`}>No state changes recorded yet.</p>
+                    ) : (
+                      bugHistory.map((h, idx) => (
+                        <div key={h.id || idx} className="text-xs flex items-start justify-between gap-2">
+                          <div>
+                            <span className="font-semibold">{h.user_name || 'Member'}</span>{' '}
+                            <span className={mutedText}>changed status to</span>{' '}
+                            <span className="font-bold text-indigo-400">{h.new_state || h.action}</span>
+                          </div>
+                          {h.created_at && (
+                            <span className={`text-[10px] shrink-0 ${subtleText}`}>
+                              {new Date(h.created_at).toLocaleDateString()}
+                            </span>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className={`pt-4 border-t flex items-center justify-between gap-2 ${darkMode ? 'border-slate-800' : 'border-slate-100'}`}>
+            <div className={`pt-4 mt-4 border-t flex items-center justify-between gap-2 ${darkMode ? 'border-slate-800' : 'border-slate-100'}`}>
               <button onClick={() => setSelectedBug(null)} className={`px-4 py-2.5 rounded-xl border text-xs font-semibold ${darkMode ? 'border-slate-700 text-slate-200 hover:bg-slate-800' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
                 Close
               </button>
@@ -1222,7 +1392,7 @@ export default function App() {
       {/* ==================== REPORT BUG MODAL ==================== */}
       {showReportModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <form onSubmit={handleCreateBug} className={`w-full max-w-xl p-6 rounded-3xl shadow-2xl border space-y-4 ${darkMode ? 'bg-[#0D1322] border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}>
+          <form onSubmit={handleCreateBug} className={`w-full max-w-xl p-5 sm:p-6 rounded-3xl shadow-2xl border space-y-4 ${darkMode ? 'bg-[#0D1322] border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}>
             <div className={`flex items-center justify-between border-b pb-3 ${darkMode ? 'border-slate-800' : 'border-slate-100'}`}>
               <div>
                 <div className="text-base font-bold">{t('reportBug')}</div>
@@ -1278,7 +1448,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex justify-between items-center pt-2">
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
               <button type="button" onClick={() => setForm({ ...form, context: captureBrowserContext() })} className={`text-xs font-semibold border px-3.5 py-2.5 rounded-xl inline-flex items-center gap-1.5 ${darkMode ? 'border-slate-700 text-slate-200 hover:bg-slate-800' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
                 <Cpu className="w-3.5 h-3.5 text-indigo-400" />
                 {form.context ? '✅ Telemetry Captured' : t('captureContext')}
